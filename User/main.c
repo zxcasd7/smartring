@@ -1,115 +1,150 @@
-/**
- * ?? F103 ???(STM32F103VET6)???
- * ???:PA8,?????????
- * ????????“????????”(SOS ??),??? 1 ?????
- * ?:STM32F10x ?????(Keil MDK / µVision5)
+/*
+ * STM32F103VET6 RGB / seven-color LED example
+ * PWM pins: PA0 -> R, PA1 -> G, PA2 -> B (TIM2 CH1/CH2/CH3)
+ * Assumes SystemCoreClock = 72 MHz (standard STM32F103 setup).
+ *
+ * Hardware:
+ *   Common-cathode RGB LED: common pin to GND, each color pin via 220 ohm to PA0/PA1/PA2.
+ *   Common-anode RGB LED:   common pin to 3.3V, set COMMON_ANODE to 1 below.
  */
 
 #include "stm32f10x.h"
 
-#define BEEP_PORT      GPIOA
-#define BEEP_CLK       RCC_APB2Periph_GPIOA
-#define BEEP_PIN       GPIO_Pin_8
-#define BEEP_ON()      GPIO_SetBits(BEEP_PORT, BEEP_PIN)
-#define BEEP_OFF()     GPIO_ResetBits(BEEP_PORT, BEEP_PIN)
+/* Set to 1 if using a common-anode RGB LED */
+#define COMMON_ANODE        0
 
-/* ===== ????,????? ===== */
-#define BEEP_LOOP_TIMES    1U     /* ????????:?? 1 ?(??????) */
-#define BEEP_SHORT_MS      120U   /* ???? */
-#define BEEP_LONG_MS       500U   /* ???? */
-#define BEEP_GAP_MS        150U   /* ??????? */
-#define BEEP_ROUND_GAP_MS  800U   /* ????(?? 1 ??????) */
+#define PWM_FREQ_HZ         1000UL
+#define PWM_ARR             999UL
+#define TIM2_CLK_HZ         72000000UL
+#define PWM_PSC             ((TIM2_CLK_HZ / ((PWM_ARR + 1UL) * PWM_FREQ_HZ)) - 1UL)
 
-/* ???? 1???:???????????,?????“?????”???? */
-static const uint32_t beep_pattern[] =
+/* Delay implementation: use the Cortex-M3 DWT cycle counter when available,
+   otherwise fall back to a simple busy-loop delay. */
+#if defined(CoreDebug) && defined(DWT) && \
+    defined(CoreDebug_DEMCR_TRCENA_Msk) && defined(DWT_CTRL_CYCCNTENA_Msk)
+#define USE_DWT_DELAY   1
+#else
+#define USE_DWT_DELAY   0
+#endif
+
+#if USE_DWT_DELAY
+static void Delay_Init(void)
 {
-    BEEP_SHORT_MS, BEEP_SHORT_MS, BEEP_SHORT_MS,   /* ?? */
-    BEEP_LONG_MS,  BEEP_LONG_MS,  BEEP_LONG_MS,    /* ?? */
-    BEEP_SHORT_MS, BEEP_SHORT_MS, BEEP_SHORT_MS    /* ?? */
-};
-#define BEEP_PATTERN_LEN  (sizeof(beep_pattern) / sizeof(beep_pattern[0]))
-
-/**
- * @brief  ?????(?? SysTick,?????,??????? delay.c ??)
- * @note   SystemCoreClock ? system_stm32f10x.c ?? SystemInit() ??,?? 72MHz
- */
-static void Delay_ms(uint32_t ms)
-{
-    while (ms > 0U)
-    {
-        /* ???? 100ms,???????? 24 ? SysTick */
-        uint32_t n = (ms > 100U) ? 100U : ms;
-
-        SysTick->LOAD = (uint32_t)(SystemCoreClock / 1000U * n) - 1U;
-        SysTick->VAL  = 0U;
-        /* ?????(HCLK),??? SysTick ??;????????? 8 ? */
-        SysTick->CTRL = SysTick_CTRL_ENABLE_Msk | SysTick_CTRL_CLKSOURCE_Msk;
-
-        while ((SysTick->CTRL & SysTick_CTRL_COUNTFLAG_Msk) == 0U)
-        {
-            /* ????? 0 */
-        }
-
-        SysTick->CTRL = 0U;
-        ms -= n;
-    }
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CYCCNT = 0;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 }
 
-/** @brief ????:? on_ms ????? */
-static void Beep_once(uint32_t on_ms)
+static void Delay_ms(uint32_t ms)
 {
-    BEEP_ON();
-    Delay_ms(on_ms);
-    BEEP_OFF();
+    uint32_t start = DWT->CYCCNT;
+    uint32_t ticks = ms * (SystemCoreClock / 1000UL);
+    while ((DWT->CYCCNT - start) < ticks)
+    {
+        /* wait */
+    }
+}
+#else
+static void Delay_Init(void)
+{
+}
+
+static void Delay_ms(uint32_t ms)
+{
+    volatile uint32_t count = ms * (SystemCoreClock / 6000UL);
+    while (count > 0U)
+    {
+        count--;
+    }
+}
+#endif
+
+static void TIM2_PWM_Init(void)
+{
+    /* Enable GPIOA, AFIO and TIM2 clocks */
+    RCC->APB2ENR |= RCC_APB2ENR_IOPAEN | RCC_APB2ENR_AFIOEN;
+    RCC->APB1ENR |= RCC_APB1ENR_TIM2EN;
+
+    /* PA0/PA1/PA2: alternate-function push-pull, 50 MHz
+       CNF=10, MODE=11 -> 0xB for each pin */
+    GPIOA->CRL &= ~((0xFUL << 0) | (0xFUL << 4) | (0xFUL << 8));
+    GPIOA->CRL |=  ((0xBUL << 0) | (0xBUL << 4) | (0xBUL << 8));
+
+    /* Time base: 72 MHz / 72 / 1000 = 1 kHz PWM */
+    TIM2->CR1 = 0;
+    TIM2->PSC = (uint16_t)PWM_PSC;
+    TIM2->ARR = (uint16_t)PWM_ARR;
+
+    /* CH1/CH2/CH3 = PWM mode 1, output compare preload enabled */
+    TIM2->CCMR1 = 0;
+    TIM2->CCMR2 = 0;
+    TIM2->CCMR1 |= (6UL << 4) | (1UL << 7);   /* CH1: OC1M=PWM1, OC1PE=1 */
+    TIM2->CCMR1 |= (6UL << 12) | (1UL << 15); /* CH2: OC2M=PWM1, OC2PE=1 */
+    TIM2->CCMR2 |= (6UL << 4) | (1UL << 7);   /* CH3: OC3M=PWM1, OC3PE=1 */
+
+    TIM2->CCER = TIM_CCER_CC1E | TIM_CCER_CC2E | TIM_CCER_CC3E;
+
+    TIM2->CCR1 = 0;
+    TIM2->CCR2 = 0;
+    TIM2->CCR3 = 0;
+
+    TIM2->EGR = TIM_EGR_UG;                   /* load PSC/ARR immediately */
+    TIM2->CR1 = TIM_CR1_ARPE | TIM_CR1_CEN;   /* auto-reload preload + start */
+}
+
+static void Set_RGB(uint8_t r, uint8_t g, uint8_t b)
+{
+#if COMMON_ANODE
+    r = (uint8_t)(255U - r);
+    g = (uint8_t)(255U - g);
+    b = (uint8_t)(255U - b);
+#endif
+
+    TIM2->CCR1 = (uint16_t)((uint32_t)r * (PWM_ARR + 1UL) / 255UL); /* PA0 Red   */
+    TIM2->CCR2 = (uint16_t)((uint32_t)g * (PWM_ARR + 1UL) / 255UL); /* PA1 Green */
+    TIM2->CCR3 = (uint16_t)((uint32_t)b * (PWM_ARR + 1UL) / 255UL); /* PA2 Blue  */
+}
+
+/* Hue cycle: red -> yellow -> green -> cyan -> blue -> magenta -> red */
+static void Wheel(uint8_t pos, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    uint16_t p = pos;
+    uint16_t q;
+
+    if (p < 85U)
+    {
+        *r = (uint8_t)(255U - p * 3U);
+        *g = (uint8_t)(p * 3U);
+        *b = 0;
+    }
+    else if (p < 170U)
+    {
+        q = p - 85U;
+        *r = 0;
+        *g = (uint8_t)(255U - q * 3U);
+        *b = (uint8_t)(q * 3U);
+    }
+    else
+    {
+        q = p - 170U;
+        *r = (uint8_t)(q * 3U);
+        *g = 0;
+        *b = (uint8_t)(255U - q * 3U);
+    }
 }
 
 int main(void)
 {
-    GPIO_InitTypeDef GPIO_InitStructure;
-    uint8_t round;
-    uint8_t i;
+    uint8_t pos = 0;
+    uint8_t r, g, b;
 
-    /* SystemInit() ????????????,?????? 72MHz */
+    Delay_Init();
+    TIM2_PWM_Init();
 
-    /* 1. ?? GPIOA ?? */
-    RCC_APB2PeriphClockCmd(BEEP_CLK, ENABLE);
-
-    /* 2. PA8 ??????? */
-    GPIO_InitStructure.GPIO_Pin   = BEEP_PIN;
-    GPIO_InitStructure.GPIO_Mode  = GPIO_Mode_Out_PP;
-    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
-    GPIO_Init(BEEP_PORT, &GPIO_InitStructure);
-
-    /* 3. ????:????? */
-    BEEP_OFF();
-
-    /* 4. ?? BEEP_LOOP_TIMES ? */
-    for (round = 0; round < BEEP_LOOP_TIMES; round++)
-    {
-        /* ???? 2????????? 9 ?:?×3 ? ?×3 ? ?×3 */
-        for (i = 0; i < BEEP_PATTERN_LEN; i++)
-        {
-            Beep_once(beep_pattern[i]);
-
-            /* ????????,???????,?????? */
-            if (i < (BEEP_PATTERN_LEN - 1U))
-            {
-                Delay_ms(BEEP_GAP_MS);
-            }
-        }
-
-        /* ???????;??????????? */
-        if (round < (BEEP_LOOP_TIMES - 1U))
-        {
-            Delay_ms(BEEP_ROUND_GAP_MS);
-        }
-    }
-
-    /* 5. ?????,??????? */
-    BEEP_OFF();
     while (1)
     {
-        /* ??????,??? */
+        Wheel(pos++, &r, &g, &b);
+        Set_RGB(r, g, b);
+        Delay_ms(20);   /* 256 * 20 ms = about 5.1 s per full color cycle */
     }
 }
-
