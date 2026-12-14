@@ -1,36 +1,23 @@
 /**
  * @file    main.h
- * @brief   STM32F103VET6 ????? + ?????
+ * @brief   STM32F103VET6（野火指南者）寄存器定义 + 串口回响用户配置
  *
- * ????(????????????,?????????? 2 ????):
- *   K1      -> PA0     ??????(?? 4.7K ??)
- *   K2      -> PC13    ??????(?? 4.7K ??)
- *   LED_R   -> PB5     ?? RGB:?????
- *   LED_G   -> PB0
- *   LED_B   -> PB1
- *   BEEP    -> PA8     ? S8550 ?????,????(?????)
+ * 串口回响：PC 发什么，单片机原样发回什么（Echo）。
+ * 硬件连接（野火指南者，改板子时改第 2 节宏即可）：
+ *   USART1_TX -> PA9
+ *   USART1_RX -> PA10
+ *   板载 USB 转串口（CH340/PL2303）已连接到 PA9/PA10，接 USB 线即可。
  *
- * ??(????????,????):
- *   K1(??):?????????? SOS(��� --- ���),??????
- *   K2(???? EXTI13):??????????(?????????????),
- *                          ??????
- *   TIM2(???????):????��????? TIM2 ??????,
- *                          ?????????,???????
- *
- * ??:??? PA8 ?????????,?????????,?????
- * ??:???? EXTI15_10_IRQHandler / TIM2_IRQHandler ?? main.c ??;
- *       ? Keil ????? stm32f10x_it.c ?????????,????????
- *       ??????(????? stm32f10x_it.c)?
- * ?????? ST ???? HAL,????????
+ * 实现：USART1 接收中断（RXNE），收到 1 字节立刻回发，不依赖标准库/HAL。
+ * 用法：Keil 新建 STM32F103VET6 工程，把 main.c + main.h 加入，用 IDE 自带启动文件。
  */
-
 #ifndef __MAIN_H
 #define __MAIN_H
 
 #include <stdint.h>
 
 /* ============================================================
- * 1. ?????(STM32F103xE)
+ * 1. 寄存器定义（STM32F103xE）
  * ============================================================ */
 #define PERIPH_BASE         0x40000000UL
 #define APB2PERIPH_BASE     (PERIPH_BASE  + 0x00010000UL)
@@ -38,15 +25,9 @@
 
 #define RCC_BASE            (AHBPERIPH_BASE  + 0x00001000UL)  /* 0x40021000 */
 #define GPIOA_BASE          (APB2PERIPH_BASE + 0x00000800UL)  /* 0x40010800 */
-#define GPIOB_BASE          (APB2PERIPH_BASE + 0x00000C00UL)  /* 0x40010C00 */
-#define GPIOC_BASE          (APB2PERIPH_BASE + 0x00001000UL)  /* 0x40011000 */
-#define GPIOE_BASE          (APB2PERIPH_BASE + 0x00001800UL)  /* 0x40011800 */
-#define AFIO_BASE           (APB2PERIPH_BASE + 0x00000000UL)  /* 0x40010000 */
-#define EXTI_BASE           (APB2PERIPH_BASE + 0x00000400UL)  /* 0x40010400 */
+#define USART1_BASE         (APB2PERIPH_BASE + 0x00003800UL)  /* 0x40013800 */
 #define NVIC_BASE           0xE000E100UL
 #define SYSTICK_BASE        0xE000E010UL
-#define APB1PERIPH_BASE     PERIPH_BASE               /* 0x40000000 */
-#define TIM2_BASE           (APB1PERIPH_BASE + 0x00000000UL)  /* 0x40000000 */
 
 typedef struct {
     volatile uint32_t CR;
@@ -63,134 +44,68 @@ typedef struct {
 #define RCC  ((RCC_TypeDef *)RCC_BASE)
 
 typedef struct {
-    volatile uint32_t CRL;   /* ???????? pin0~7  */
-    volatile uint32_t CRH;   /* ???????? pin8~15 */
-    volatile uint32_t IDR;   /* ??????? */
-    volatile uint32_t ODR;   /* ??????? */
-    volatile uint32_t BSRR;  /* ??/?????(?1??) */
-    volatile uint32_t BRR;   /* ????? */
+    volatile uint32_t CRL;   /* pin0~7  */
+    volatile uint32_t CRH;   /* pin8~15 */
+    volatile uint32_t IDR;
+    volatile uint32_t ODR;
+    volatile uint32_t BSRR;
+    volatile uint32_t BRR;
     volatile uint32_t LCKR;
 } GPIO_TypeDef;
 #define GPIOA  ((GPIO_TypeDef *)GPIOA_BASE)
-#define GPIOB  ((GPIO_TypeDef *)GPIOB_BASE)
-#define GPIOC  ((GPIO_TypeDef *)GPIOC_BASE)
 
+/** USART1 寄存器（偏移按 F1 系列） */
 typedef struct {
-    volatile uint32_t CTRL;
-    volatile uint32_t LOAD;
-    volatile uint32_t VAL;
-    volatile uint32_t CALIB;
-} SysTick_TypeDef;
-#define SysTick  ((SysTick_TypeDef *)SYSTICK_BASE)
+    volatile uint32_t SR;    /* 0x00 状态寄存器 */
+    volatile uint32_t DR;    /* 0x04 数据寄存器 */
+    volatile uint32_t BRR;   /* 0x08 波特率寄存器 */
+    volatile uint32_t CR1;   /* 0x0C 控制寄存器1 */
+    volatile uint32_t CR2;   /* 0x10 控制寄存器2 */
+    volatile uint32_t CR3;   /* 0x14 控制寄存器3 */
+    volatile uint32_t GTPR;  /* 0x18 */
+} USART_TypeDef;
+#define USART1  ((USART_TypeDef *)USART1_BASE)
 
-/** AFIO:????????(EXTICR[4]) */
-typedef struct {
-    volatile uint32_t EVCR;
-    volatile uint32_t MAPR;
-    volatile uint32_t EXTICR[4];      /* EXTICR1~4,????? 4 ? EXTI ? */
-    volatile uint32_t RESERVED0;
-    volatile uint32_t MAPR2;
-} AFIO_TypeDef;
-#define AFIO  ((AFIO_TypeDef *)AFIO_BASE)
-
-/** EXTI:????/????? */
-typedef struct {
-    volatile uint32_t IMR;            /* ??????? */
-    volatile uint32_t EMR;
-    volatile uint32_t RTSR;           /* ??????? */
-    volatile uint32_t FTSR;           /* ??????? */
-    volatile uint32_t SWIER;
-    volatile uint32_t PR;             /* ?????(? 1 ???) */
-} EXTI_TypeDef;
-#define EXTI  ((EXTI_TypeDef *)EXTI_BASE)
-
-/** NVIC:? ISER(??)? ICER(??),???? 0=??0~31,1=??32~63 */
+/** NVIC：仅取 ISER（中断使能），USART1 中断号 37 -> ISER[1] bit5 */
 typedef struct {
     volatile uint32_t ISER[2];        /* 0xE000E100 */
-    volatile uint32_t RESERVED0[30];
-    volatile uint32_t ICER[2];        /* 0xE000E180 */
 } NVIC_TypeDef;
 #define NVIC  ((NVIC_TypeDef *)NVIC_BASE)
 
-/** TIM2:?????,????????? RGB ????? */
+/** SysTick：用于 1ms 时基（查询 COUNTFLAG，不产生中断） */
 typedef struct {
-    volatile uint32_t CR1;        /* 0x00 ?????1 */
-    volatile uint32_t CR2;        /* 0x04 */
-    volatile uint32_t SMCR;       /* 0x08 */
-    volatile uint32_t DIER;       /* 0x0C DMA/???? */
-    volatile uint32_t SR;         /* 0x10 ?????(?0???) */
-    volatile uint32_t EGR;        /* 0x14 */
-    volatile uint32_t CCMR1;      /* 0x18 */
-    volatile uint32_t CCMR2;      /* 0x1C */
-    volatile uint32_t CCER;       /* 0x20 */
-    volatile uint32_t CNT;        /* 0x24 ??? */
-    volatile uint32_t PSC;        /* 0x28 ??? */
-    volatile uint32_t ARR;        /* 0x2C ????? */
-} TIM_TypeDef;
-#define TIM2  ((TIM_TypeDef *)TIM2_BASE)
+    volatile uint32_t CTRL;   /* 0x00 控制状态寄存器 */
+    volatile uint32_t LOAD;   /* 0x04 重装载寄存器 */
+    volatile uint32_t VAL;    /* 0x08 当前值寄存器 */
+    volatile uint32_t CALIB;  /* 0x0C 校准寄存器 */
+} SysTick_TypeDef;
+#define SysTick  ((SysTick_TypeDef *)SYSTICK_BASE)
 
-/* ????? Keil ????? system_stm32f10x.c ??(??? 72MHz)?
- * ???????????????? SystemCoreClock,???????? */
+/* 系统时钟由 Keil 工程的 system_stm32f10x.c 提供（通常 72MHz） */
 extern uint32_t SystemCoreClock;
 
 /* ============================================================
- * 2. ?????(??????????)
+ * 2. 用户配置区（按你的板子修改这里）
  * ============================================================ */
-/* K1:PA0 */
-#define K1_PORT_BASE        GPIOA_BASE
-#define K1_PIN              0U
-#define K1_ACTIVE           1U      /* 1=????(??);0=????(??) */
+/* 串口波特率：固定 115200，串口助手也要设成 115200-8-N-1（8数据位/1停止位/无校验）。
+ * BRR 由 main.c 按当前系统时钟自动计算：
+ *   72MHz -> BRR = 72000000/115200 = 625 = 0x271
+ *   若实际时钟不同，BRR 会自动跟着变，本宏无需改。 */
+#define ECHO_BAUD           115200UL
 
-/* K2:PC13 */
-#define K2_PORT_BASE        GPIOC_BASE
-#define K2_PIN              13U
-#define K2_ACTIVE           1U      /* 1=????(??);0=????(??) */
+/* 一串字符的"结束"判定：距最后一个字符空闲超过该毫秒数，就回显最后那个字符。
+ * 用于"手动发送按钮"场景：点一次发送、停顿一下即回显末字符，无需结束符。
+ * 若一次发出 "HELLO"（5 字符紧挨着），停顿超过 50ms 后只回显 'O'。
+ * 想改判定快慢，改这个值即可（太小可能拆成多次，太大回显延迟明显）。 */
+#define ECHO_IDLE_MS        50U
 
-/* ?? RGB ?:PB5=? / PB0=? / PB1=?,???(?????) */
-#define RGB_R_PORT_BASE     GPIOB_BASE
-#define RGB_R_PIN           5U
-#define RGB_G_PORT_BASE     GPIOB_BASE
-#define RGB_G_PIN           0U
-#define RGB_B_PORT_BASE     GPIOB_BASE
-#define RGB_B_PIN           1U
-#define LED_ON              0U      /* ??:????;???? 1 */
-#define LED_OFF             (1U - LED_ON)
+/* USART1 -> GPIOA */
+#define ECHO_TX_PORT_BASE   GPIOA_BASE
+#define ECHO_TX_PIN         9U          /* PA9  = USART1_TX */
+#define ECHO_RX_PIN         10U         /* PA10 = USART1_RX */
 
-/* ???:PA8 �� ? S8550 ?????,????(????????) */
-#define BEEP_PORT_BASE      GPIOA_BASE
-#define BEEP_PIN            8U
-#define BEEP_ON             1U      /* PA8 ??? -> ????? -> ? */
-#define BEEP_OFF            (1U - BEEP_ON)
-
-/* ===== RGB ????????(K2=PC13 -> EXTI13)=====
- * PC13 ?? EXTI13,??????? EXTI15_10_IRQHandler?
- * ???????,?????? LINE / IRQ_INDEX / EXTICR ???????? */
-#define RGB_EXTI_LINE       13U      /* EXTI ??:PC13 -> 13 */
-#define RGB_EXTI_IRQ_INDEX  1U       /* NVIC ISER ????:IRQ40 ?? 32~63 -> 1 */
-#define RGB_EXTI_IRQ_BIT    8U       /* ISER[1] ??:40-32 = 8 */
-#define RGB_EXTICR_INDEX    3U       /* AFIO EXTICR ??:EXTI12~15 -> 3 */
-#define RGB_EXTICR_SHIFT    4U       /* EXTI13 ? EXTICR[3] ???:(13-12)*4 */
-#define RGB_EXTI_PORT_SRC   2U       /* ????:GPIOC=2(A=0,B=1,C=2,D=3,E=4)*/
-#define RGB_EXTI_TRIGGER_RISING 1U   /* 1=?????(????);0=??? */
-
-/* ===== RGB ???????????(TIM2 ????)=====
- * TIM2 ?????????�????�,K2 ? EXTI13 ????????
- * TIM2 ???? = SystemCoreClock(72MHz ??? APB1=36MHz,?????=APB1�2=72MHz)?
- * TIM2 ??? = 28,?? ISER[0] ? bit28? */
-#define RGB_TIM_IRQ_INDEX   0U       /* ISER ????:IRQ28 ?? 0~31 -> 0 */
-#define RGB_TIM_IRQ_BIT     28U      /* ISER[0] ??:28 */
-#define TIM2EN_BIT          0U       /* RCC->APB1ENR bit0 = TIM2EN */
-
-/* ===== ????(??),?? ===== */
-#define KEY_DEBOUNCE_MS     20U      /* ?????? */
-#define LED_CYCLE_MS        500U     /* ??????????? */
-
-/* SOS ??:?(�)=150ms,?(-)=450ms;???? 150ms,
- * ???? 450ms,?????? 1500ms ?????? */
-#define SOS_DOT_MS          150U
-#define SOS_DASH_MS         450U
-#define SOS_GAP_MS          150U
-#define SOS_LETTER_GAP_MS   450U
-#define SOS_REPEAT_GAP_MS   1500U
+/* USART1 中断：IRQ37 -> ISER[1] 的 bit(37-32)=5 */
+#define ECHO_USART_IRQ_INDEX 1U
+#define ECHO_USART_IRQ_BIT   5U
 
 #endif /* __MAIN_H */
