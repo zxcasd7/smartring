@@ -1,26 +1,35 @@
 /**
  * @file    main.c
- * @brief   STM32F103VET6（野火指南者）USART1 串口"只回显最后一个字符"（char 型）
+ * @brief   STM32F103VET6（野火指南者）串口 char 命令控制红灯 + 蜂鸣器
  *
- * 功能：PC 串口助手点"手动发送"发一串字符（如 HELLO），单片机只回显最后一个字符（O）。
- *       实现：中断里每收到 1 个字符就覆盖保存为"最后字符"并清零空闲计时；
- *             停止发送超过 ECHO_IDLE_MS 后，主循环才把最后那个字符回发一次。
- *       USART1_TX=PA9, USART1_RX=PA10, 波特率 115200（见 main.h）。
+ * 功能：
+ *   - SysTick 250us 中断作精准时基：2000 个节拍 = 精准 500ms
+ *   - 串口助手输入（char 型，115200）：
+ *       '1' -> RGB 红灯（PB5）亮
+ *       '2' -> RGB 红灯灭
+ *       '3' -> 蜂鸣器（PA8）响（有源蜂鸣器：持续高电平即响）
+ *       '4' -> 蜂鸣器停止
+ *       其它字符 -> 不响应（灯和蜂鸣器保持原状态）
  *
- * 说明：串口是字节流，手动发送不带结束符，故用"空闲超时"判定一串结束，
- *       串口助手无需勾选"发送新行"。点一次"发送"后停顿约 50ms 即回显末字符。
+ * 蜂鸣器驱动说明（关键）：
+ *   指南者板载的是"有源蜂鸣器"，内部自带振荡电路，只要持续供电就响。
+ *   野火官方资料明确：PA8 置高 -> 蜂鸣器响。
+ *   因此这里用"直流高电平"驱动，而不是方波/PWM —— 有源蜂鸣器加
+ *   快速通断的方波反而因内部振荡器来不及起振而不响/声音很弱。
  *
+ * 实现：USART1 接收中断只置"命令标志"，主循环解析并直接写 GPIO；
+ *       SysTick 中断只负责精准 500ms 节拍计数，不碰蜂鸣器，互不干扰。
  * 用法：Keil 新建 STM32F103VET6 工程，把 main.c + main.h 加入，
  *       使用 IDE 自带启动文件即可，无需标准库/HAL。
  */
 #include "main.h"
 
 /* ============================================================
- * 全局状态（中断与主循环共享，volatile 防止被编译器优化掉）
+ * 全局状态（中断与主循环共享，volatile 防止被优化）
  * ============================================================ */
-static volatile char     g_last_ch = 0U;   /* 最近收到的一个字符（不断被覆盖） */
-static volatile uint8_t  g_has_new = 0U;   /* 1=收到过新字符，等待超时回显 */
-static volatile uint32_t g_idle_ms = 0U;   /* 距最后一个字符的空闲毫秒数 */
+static volatile uint8_t  g_cmd        = 0U;   /* 串口收到的命令字符，主循环消费 */
+static volatile uint16_t g_tick_500ms = 0U;   /* 250us 节拍计数，满 2000 = 500ms */
+static volatile uint8_t  g_500ms_flag = 0U;   /* 500ms 到标志（可扩展使用） */
 
 /* ============================================================
  * 底层 GPIO
@@ -34,25 +43,13 @@ static void gpio_cfg(GPIO_TypeDef *gpio, uint8_t pin, uint8_t cfg)
     *cr |=  ((uint32_t)cfg << shift);
 }
 
-/* ============================================================
- * 毫秒延时（SysTick 查询 COUNTFLAG，不占用中断）
- * ============================================================ */
-static void delay_ms(uint32_t ms)
+static void gpio_write(GPIO_TypeDef *gpio, uint8_t pin, uint8_t level)
 {
-    uint32_t clk = SystemCoreClock;
-    if (clk == 0U) {
-        clk = 72000000UL;                     /* 取不到系统时钟按 72MHz 兜底 */
+    if (level != 0U) {
+        gpio->BSRR = (1UL << pin);
+    } else {
+        gpio->BRR  = (1UL << pin);
     }
-    /* CLKSOURCE=HCLK，故 1ms = HCLK/1000 个周期 */
-    SysTick->LOAD = (clk / 1000UL) - 1UL;
-    SysTick->VAL  = 0UL;
-    SysTick->CTRL = 0x00000005UL;              /* 使能 + HCLK + 不产生中断 */
-    while (ms--) {
-        while ((SysTick->CTRL & (1UL << 16)) == 0UL) {
-            /* 等待本次 1ms 到时（读 CTRL 自动清 COUNTFLAG） */
-        }
-    }
-    SysTick->CTRL = 0UL;                       /* 关闭 SysTick */
 }
 
 /* ============================================================
@@ -67,63 +64,75 @@ static void usart1_echo_init(void)
     if (clk == 0U) {
         clk = 72000000UL;                     /* 取不到系统时钟按 72MHz 兜底 */
     }
-    /* USART1 挂 APB2：系统 72MHz 时 APB2=72MHz（不分频），故 fCK=72MHz */
     baud = (baud > 0UL) ? baud : 115200UL;
-    brr = (uint16_t)((clk + (baud >> 1U)) / baud);   /* 四舍五入的 USARTDIV */
+    brr = (uint16_t)((clk + (baud >> 1U)) / baud);   /* 四舍五入 USARTDIV */
 
     /* 1) 开时钟：AFIOEN(bit0)、GPIOAEN(bit2)、USART1EN(bit14) */
     RCC->APB2ENR |= (1UL << 0) | (1UL << 2) | (1UL << 14);
 
-    /* 2) GPIO：PA9(TX)=复用推挽 50MHz(CNF=10,MODE=11 -> 0xB)
-     *          PA10(RX)=浮空输入(CNF=01,MODE=00 -> 0x4) */
+    /* 2) GPIO：PA9(TX)=复用推挽 50MHz(0xB)，PA10(RX)=浮空输入(0x4) */
     gpio_cfg(GPIOA, ECHO_TX_PIN, 0xBU);
     gpio_cfg(GPIOA, ECHO_RX_PIN, 0x4U);
 
     /* 3) 波特率 */
     USART1->BRR = (uint32_t)brr;
 
-    /* 4) CR1：UE(bit13)=使能, TE(bit3)=发送使能, RE(bit2)=接收使能,
-     *         RXNEIE(bit5)=接收中断使能。8 位字长、1 停止位、无校验。 */
+    /* 4) CR1：UE+TE+RE+RXNEIE，8 位字长、1 停止位、无校验 */
     USART1->CR1 = (1UL << 13) | (1UL << 3) | (1UL << 2) | (1UL << 5);
 
     /* 5) NVIC 使能 USART1 中断（IRQ37 -> ISER[1] bit5） */
     NVIC->ISER[ECHO_USART_IRQ_INDEX] |= (1UL << ECHO_USART_IRQ_BIT);
 }
 
-/* ============================================================
- * char 型串口收发
- * ============================================================ */
-/** 阻塞发送 1 个 char：等待 TXE(bit7) 置位后写 DR。
- *  char 先转 uint8_t 再写 DR，避免有符号 char 的符号扩展影响高 24 位。 */
+/** 阻塞发送 1 个 char（上电提示用） */
 static void usart1_send_char(char ch)
 {
     while ((USART1->SR & (1UL << 7)) == 0UL) {
-        /* 等待发送数据寄存器空 */
     }
     USART1->DR = (uint32_t)(uint8_t)ch;
 }
 
-/** 阻塞接收 1 个 char：等待 RXNE(bit5) 置位后读 DR（读 DR 同时清 RXNE） */
-static char usart1_recv_char(void)
+/* ============================================================
+ * SysTick 精准节拍初始化（中断方式）
+ * ============================================================ */
+static void systick_tick_init(void)
 {
-    while ((USART1->SR & (1UL << 5)) == 0UL) {
-        /* 等待收到数据 */
+    uint32_t clk = SystemCoreClock;
+    uint32_t reload;
+
+    if (clk == 0U) {
+        clk = 72000000UL;
     }
-    return (char)(uint8_t)(USART1->DR & 0xFFUL);
+    /* CLKSOURCE=HCLK；中断周期 TICK_US 微秒 -> LOAD = clk*TICK_US/1e6 - 1
+     * 注意：必须强制 64 位乘法！若写 (uint32_t)(clk*TICK_US)/1e6，
+     * 72MHz*250=180亿>2^32(约42.9亿) 会溢出，导致 LOAD 错误。
+     * 72MHz -> (72000000*250)/1000000-1 = 18000-1 = 17999 */
+    reload = (uint32_t)(((uint64_t)clk * (uint64_t)TICK_US) / 1000000UL);
+    if (reload == 0UL) {
+        reload = 1UL;
+    }
+    SysTick->LOAD = reload - 1UL;
+    SysTick->VAL  = 0UL;
+    /* bit0 ENABLE + bit1 TICKINT(中断) + bit2 CLKSOURCE(HCLK) */
+    SysTick->CTRL = 0x00000007UL;
 }
 
-/** USART1 中断服务函数：收到字符 -> 覆盖保存为"最后字符"，重置空闲计时。
- *  注意：中断里不回显，等主循环判定一串结束后只回显最后一个字符。 */
+/** SysTick 中断服务函数：250us 精准节拍
+ *  仅累计 500ms 标志，不操作蜂鸣器（有源蜂鸣器需要直流电平，不能方波驱动）。 */
+void SysTick_Handler(void)
+{
+    g_tick_500ms++;
+    if (g_tick_500ms >= TICKS_PER_500MS) {
+        g_tick_500ms = 0U;
+        g_500ms_flag = 1U;
+    }
+}
+
+/** USART1 中断：收到 char -> 存到 g_cmd 交主循环解析 */
 void USART1_IRQHandler(void)
 {
-    char ch;
-
-    /* RXNE(bit5)=1 表示 DR 收到新数据 */
     if ((USART1->SR & (1UL << 5)) != 0UL) {
-        ch = usart1_recv_char();   /* 读回一个 char（同时清 RXNE） */
-        g_last_ch = ch;            /* 覆盖：只保留最近收到的这一个 */
-        g_idle_ms = 0U;            /* 重新计空闲时间 */
-        g_has_new = 1U;            /* 通知主循环有新字符待回显 */
+        g_cmd = (uint8_t)(USART1->DR & 0xFFUL);   /* 读 DR 同时清 RXNE */
     }
 }
 
@@ -132,25 +141,60 @@ void USART1_IRQHandler(void)
  * ============================================================ */
 int main(void)
 {
-    usart1_echo_init();
+    char tmp;
 
-    /* 上电发一串提示，便于确认串口已工作（不需要可删） */
-    {
-        const char *s = "USART1 Last-Char Echo Ready\r\n";
-        while (*s != '\0') {
-            usart1_send_char(*s++);
-        }
-    }
+    /* 开 GPIOB 时钟（APB2ENR bit3）；GPIOA 在 usart1_echo_init 里已开 */
+    RCC->APB2ENR |= (1UL << 3);
+
+    /* RGB 红灯 PB5 = 推挽输出 50MHz(0x3)，初始熄灭 */
+    gpio_cfg(GPIOB, LED_R_PIN, 0x3U);
+    gpio_write(LED_R_PORT, LED_R_PIN, LED_OFF);
+
+    /* 蜂鸣器 PA8 = 推挽输出 50MHz(0x3)，初始关闭（低电平） */
+    gpio_cfg(GPIOA, BEEP_PIN, 0x3U);
+    gpio_write(BEEP_PORT, BEEP_PIN, BEEP_OFF);
+
+    usart1_echo_init();
+    systick_tick_init();
+
+    /* 上电提示，便于确认串口工作（不需要可删） */
+    tmp = 'R';
+    usart1_send_char(tmp);
+    tmp = 'D';
+    usart1_send_char(tmp);
+    tmp = 'Y';
+    usart1_send_char(tmp);
+    tmp = '\r';
+    usart1_send_char(tmp);
+    tmp = '\n';
+    usart1_send_char(tmp);
 
     for (;;) {
-        delay_ms(1U);                        /* 1ms 时基 */
-        if (g_has_new != 0U) {
-            if (g_idle_ms < ECHO_IDLE_MS) {
-                g_idle_ms++;                 /* 空闲未到阈值，继续等新字符 */
-            } else {
-                /* 一串已结束：只回显最后收到的那一个字符 */
-                usart1_send_char(g_last_ch);
-                g_has_new = 0U;
+        /* 500ms 节拍标志：用户可在此扩展周期任务；这里清掉以便循环使用 */
+        if (g_500ms_flag != 0U) {
+            g_500ms_flag = 0U;
+        }
+
+        /* 解析串口命令 */
+        if (g_cmd != 0U) {
+            uint8_t cmd = g_cmd;
+            g_cmd = 0U;                       /* 先清，避免重复执行 */
+
+            switch (cmd) {
+                case CMD_LED_ON:              /* '1' 红灯亮 */
+                    gpio_write(LED_R_PORT, LED_R_PIN, LED_ON);
+                    break;
+                case CMD_LED_OFF:             /* '2' 红灯灭 */
+                    gpio_write(LED_R_PORT, LED_R_PIN, LED_OFF);
+                    break;
+                case CMD_BEEP_ON:             /* '3' 蜂鸣器响：PA8 持续高电平 */
+                    gpio_write(BEEP_PORT, BEEP_PIN, BEEP_ON);
+                    break;
+                case CMD_BEEP_OFF:            /* '4' 蜂鸣器停：PA8 拉低 */
+                    gpio_write(BEEP_PORT, BEEP_PIN, BEEP_OFF);
+                    break;
+                default:                      /* 其它字符：不响应 */
+                    break;
             }
         }
     }
