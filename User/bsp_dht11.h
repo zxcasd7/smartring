@@ -22,6 +22,16 @@
 
 #include <stdint.h>
 
+/** 最近一次成功读取的温湿度（供 GUI 任务显示） */
+typedef struct {
+    uint8_t valid;      /* 1 = 已有有效数据，0 = 还没有读到过 */
+    uint8_t temp_neg;   /* 1 = 温度为负 */
+    uint8_t temp_int;   /* 温度整数部分 */
+    uint8_t temp_dec;   /* 温度小数部分 */
+    uint8_t humi_int;   /* 湿度整数部分 */
+    uint8_t humi_dec;   /* 湿度小数部分 */
+} Dht11_Data_t;
+
 /**
  * 初始化 PE6 为开漏输出并释放总线。
  * 注意：DHT11 上电后需要至少 1~2s 才能稳定，调用方应先延时再读取。
@@ -41,5 +51,17 @@ uint8_t Dht11_Read(uint8_t *buf);
 /** 采集使能控制（由 DHT11 任务查询） */
 void Dht11_SetEnable(uint8_t en);
 uint8_t Dht11_GetEnable(void);
+
+/**
+ * 保存最近一次成功读取的数据（由 DHT11 任务调用）。
+ * 内部用互斥量保护，可与 Dht11_GetLatest() 并发访问。
+ */
+void Dht11_StoreLatest(const uint8_t *buf);
+
+/**
+ * 取出最近一次成功读取的数据（由 GUI 任务调用）。
+ * @return 1 = 取到有效数据，0 = 还没有读到过
+ */
+uint8_t Dht11_GetLatest(Dht11_Data_t *out);
 
 #endif /* __BSP_DHT11_H */

@@ -18,6 +18,7 @@
   */
 
 #include "stm32f10x_it.h"
+#include "bsp_usart.h"
 
 /* Private functions ---------------------------------------------------------*/
 
@@ -34,10 +35,13 @@ void NMI_Handler(void)
 
 /**
   * @brief  This function handles Hard Fault exception.
+  *
+  * 原来这里是静默死循环，出问题时完全看不出发生了什么。
+  * 现在先用无锁串口打印一条提示再停住 —— 串口助手上一眼就能看到崩了。
   */
 void HardFault_Handler(void)
 {
-  /* 停在这里便于调试定位 */
+  BspUsart_PrintRaw("\r\n[FATAL] HardFault\r\n");
   while (1)
   {
   }
@@ -48,6 +52,7 @@ void HardFault_Handler(void)
   */
 void MemManage_Handler(void)
 {
+  BspUsart_PrintRaw("\r\n[FATAL] MemManage fault\r\n");
   while (1)
   {
   }
@@ -58,6 +63,7 @@ void MemManage_Handler(void)
   */
 void BusFault_Handler(void)
 {
+  BspUsart_PrintRaw("\r\n[FATAL] BusFault\r\n");
   while (1)
   {
   }
@@ -68,6 +74,7 @@ void BusFault_Handler(void)
   */
 void UsageFault_Handler(void)
 {
+  BspUsart_PrintRaw("\r\n[FATAL] UsageFault\r\n");
   while (1)
   {
   }

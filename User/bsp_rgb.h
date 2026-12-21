@@ -23,7 +23,8 @@
 typedef enum {
     RGB_MODE_OFF = 0,
     RGB_MODE_STATIC = 1,
-    RGB_MODE_CYCLE = 2
+    RGB_MODE_CYCLE = 2,
+    RGB_MODE_MANUAL = 3      /* 颜色完全由 Rgb_SetManual 决定，任务只负责保持 */
 } RgbMode_t;
 
 /* 颜色索引：0~6 为 7 种颜色，7 表示全灭 */
@@ -53,5 +54,27 @@ RgbMode_t Rgb_GetMode(void);
 /** 设置 STATIC 模式下显示的颜色索引 */
 void Rgb_SetStaticIndex(uint8_t idx);
 uint8_t Rgb_GetStaticIndex(void);
+
+/**
+ * 直接指定三色电平并进入 MANUAL 模式（K1 手动换色用）。
+ * RGB 任务收到通知后会把颜色保持住，不再自动轮换。
+ */
+void Rgb_SetManual(uint8_t r, uint8_t g, uint8_t b);
+
+/** 读取最近一次 Rgb_SetManual 设定的手动颜色 */
+void Rgb_GetManual(uint8_t *r, uint8_t *g, uint8_t *b);
+
+/**
+ * 开关灯（K1 用）。
+ *
+ * 关灯时【记住当前颜色】，再开灯时恢复成关灯前的颜色。
+ * 开机默认灯灭，第一次按 K1 会亮起默认颜色（红）。
+ *
+ * @param on 1 = 开灯（恢复之前的颜色），0 = 关灯（全灭）
+ */
+void Rgb_SetPower(uint8_t on);
+
+/** 灯当前是开还是关（1 = 开，0 = 关） */
+uint8_t Rgb_GetPower(void);
 
 #endif /* __BSP_RGB_H */

@@ -15,8 +15,13 @@
 #include "stm32f10x.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "semphr.h"
 
 static volatile uint8_t s_enable = 1U;
+
+/* 最近一次有效数据 + 保护它的互斥量 */
+static Dht11_Data_t   s_latest;
+static SemaphoreHandle_t s_latest_mutex = NULL;
 
 /* ============================================================
  * 底层总线操作（PE6 开漏输出）
@@ -49,6 +54,12 @@ void Dht11_Init(void)
     GPIO_Init(DHT11_GPIO_PORT, &gpio);
 
     dht_pin_release();
+
+    /* 互斥量在调度器启动前创建，不存在并发竞争 */
+    s_latest_mutex = xSemaphoreCreateMutex();
+    configASSERT(s_latest_mutex != NULL);
+
+    s_latest.valid = 0U;
 }
 
 /**
@@ -151,4 +162,36 @@ void Dht11_SetEnable(uint8_t en)
 uint8_t Dht11_GetEnable(void)
 {
     return s_enable;
+}
+
+void Dht11_StoreLatest(const uint8_t *buf)
+{
+    if ((buf == NULL) || (s_latest_mutex == NULL)) {
+        return;
+    }
+
+    (void)xSemaphoreTake(s_latest_mutex, portMAX_DELAY);
+    s_latest.valid    = 1U;
+    s_latest.temp_neg = (uint8_t)((buf[3] & 0x80U) ? 1U : 0U);
+    s_latest.temp_int = buf[2];
+    s_latest.temp_dec = (uint8_t)(buf[3] & 0x7FU);
+    s_latest.humi_int = buf[0];
+    s_latest.humi_dec = buf[1];
+    (void)xSemaphoreGive(s_latest_mutex);
+}
+
+uint8_t Dht11_GetLatest(Dht11_Data_t *out)
+{
+    uint8_t valid;
+
+    if ((out == NULL) || (s_latest_mutex == NULL)) {
+        return 0U;
+    }
+
+    (void)xSemaphoreTake(s_latest_mutex, portMAX_DELAY);
+    *out  = s_latest;
+    valid = s_latest.valid;
+    (void)xSemaphoreGive(s_latest_mutex);
+
+    return valid;
 }

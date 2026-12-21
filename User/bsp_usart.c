@@ -131,6 +131,19 @@ void BspUsart_PrintU32(uint32_t v)
     print_unlock();
 }
 
+void BspUsart_PrintS32(int32_t v)
+{
+    /* 负数先转成绝对值再打印。
+     * 注意不能直接写 -v：v == INT32_MIN 时 -v 溢出回绕，所以先提升到 uint32 处理。 */
+    print_lock();
+    if (v < 0) {
+        BspUsart_SendByte((uint8_t)'-');
+    }
+    print_unlock();
+
+    BspUsart_PrintU32((uint32_t)((v < 0) ? (-(v + 1)) + 1L : v));
+}
+
 void BspUsart_PrintLine(const char *s)
 {
     print_lock();
@@ -139,6 +152,13 @@ void BspUsart_PrintLine(const char *s)
     }
     send_string_raw("\r\n");
     print_unlock();
+}
+
+void BspUsart_PrintRaw(const char *s)
+{
+    if (s != NULL) {
+        send_string_raw(s);
+    }
 }
 
 /* ============================================================

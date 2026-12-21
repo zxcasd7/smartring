@@ -35,7 +35,17 @@ void BspUsart_PrintString(const char *s);
 /** 加锁输出无符号整数 */
 void BspUsart_PrintU32(uint32_t v);
 
+/** 加锁输出有符号整数（负数带 '-' 号），用于打印传感器原始读数 */
+void BspUsart_PrintS32(int32_t v);
+
 /** 加锁输出一行（自动追加 \r\n） */
 void BspUsart_PrintLine(const char *s);
+
+/**
+ * 无锁输出字符串。
+ * 仅供故障处理函数（HardFault / 栈溢出钩子）使用：
+ * 那些场景下任务可能已经损坏，再去拿互斥锁会死锁。
+ */
+void BspUsart_PrintRaw(const char *s);
 
 #endif /* __BSP_USART_H */
